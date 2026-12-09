@@ -1,14 +1,14 @@
 # Sincronizza il campo "Issue Status" (colonna della kanban) con label e stato della issue.
 #
 #  Kanban/campo -> issue
-#    Todo / In progress / In review  -> label corrispondente (e riapre se la issue era chiusa)
-#    Ready                           -> chiude come completed
-#    Done                            -> chiude come not planned
+#    Backlog / Todo / In Progress / In Review -> label corrispondente (e riapre se la issue era chiusa)
+#    To Release / Released                    -> chiude come completed
+#    Cancelled                                -> chiude come not planned
 #  Issue -> kanban/campo
-#    label todo / in progress / in review -> stato corrispondente
-#    chiusa come completed                -> Ready
-#    chiusa come not planned / duplicate  -> Done
-#    riaperta o aperta senza stato        -> Todo
+#    label backlog / todo / in progress / in review -> stato corrispondente
+#    chiusa come completed                          -> To Release (Released resta Released)
+#    chiusa come not planned / duplicate            -> Cancelled
+#    riaperta o aperta senza stato aperto           -> Todo
 #
 # Le modifiche fatte con GITHUB_TOKEN non fanno ripartire il workflow, quindi non ci sono loop.
 name: Issue status sync
@@ -26,6 +26,8 @@ concurrency:
 
 env:
   FIELD_NAME: Issue Status
+  # Id numerico del campo, usato quando la issue non ha ancora un valore (lo si vede da GET .../issue-field-values).
+  FIELD_ID: "51116615"
 
 jobs:
   sync:
@@ -35,7 +37,9 @@ jobs:
         with:
           script: |
             const FIELD = process.env.FIELD_NAME;
-            const OPEN_STATES = { 'Todo': 'todo', 'In progress': 'in progress', 'In review': 'in review' };
+            const OPEN_STATES = { 'Backlog': 'backlog', 'Todo': 'todo', 'In Progress': 'in progress', 'In Review': 'in review' };
+            const DONE_STATES = ['To Release', 'Released'];
+            const CANCELLED = 'Cancelled';
             const LABEL_TO_STATE = Object.fromEntries(Object.entries(OPEN_STATES).map(([s, l]) => [l, s]));
             const STATE_LABELS = Object.values(OPEN_STATES);
             const { owner, repo } = context.repo;
@@ -48,7 +52,7 @@ jobs:
             const labels = issue.labels.map(l => typeof l === 'string' ? l : l.name);
 
             // I nomi delle opzioni si confrontano ignorando maiuscole (es. "In Progress" = "In progress").
-            const CANON = ['Todo', 'In progress', 'In review', 'Ready', 'Done'];
+            const CANON = [...Object.keys(OPEN_STATES), ...DONE_STATES, CANCELLED];
             const norm = n => n ? (CANON.find(c => c.toLowerCase() === n.trim().toLowerCase()) ?? n) : null;
             async function readField() {
               const { data } = await github.request(`GET ${base}/issue-field-values`);
@@ -56,7 +60,7 @@ jobs:
               return { fieldId: v?.issue_field_id, status: norm(v?.single_select_option?.name) };
             }
             let { fieldId, status } = await readField();
-            if (!fieldId && context.payload.issue_field?.id) fieldId = context.payload.issue_field.id;
+            fieldId ??= context.payload.issue_field?.id ?? (Number(process.env.FIELD_ID) || undefined);
 
             async function setStatus(name) {
               if (status === name) return;
@@ -98,8 +102,8 @@ jobs:
               case 'field_removed': {
                 if (!status) return;
                 if (OPEN_STATES[status]) { await setStateLabel(OPEN_STATES[status]); await reopen(); }
-                else if (status === 'Ready') { await setStateLabel(null); await close('completed'); }
-                else if (status === 'Done') { await setStateLabel(null); await close('not_planned'); }
+                else if (DONE_STATES.includes(status)) { await setStateLabel(null); await close('completed'); }
+                else if (status === CANCELLED) { await setStateLabel(null); await close('not_planned'); }
                 break;
               }
               case 'labeled': {
@@ -112,7 +116,8 @@ jobs:
               }
               case 'closed': {
                 await setStateLabel(null);
-                await setStatus(issue.state_reason === 'completed' ? 'Ready' : 'Done');
+                if (issue.state_reason === 'completed') { if (!DONE_STATES.includes(status)) await setStatus('To Release'); }
+                else await setStatus(CANCELLED);
                 break;
               }
               case 'reopened':
