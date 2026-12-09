@@ -85,7 +85,8 @@ jobs:
               }
             }
             async function close(reason) {
-              if (issue.state === 'closed') return;
+              if (issue.state === 'closed' && issue.state_reason === reason) return;
+              // Se è già chiusa con un altro motivo, aggiorna solo il motivo.
               await github.rest.issues.update({ owner, repo, issue_number, state: 'closed', state_reason: reason });
               core.info(`Issue chiusa come ${reason}`);
             }
