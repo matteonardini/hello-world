@@ -1,20 +1,24 @@
-# Sincronizza il campo "Issue Status" (colonna della kanban) con lo stato aperta/chiusa della issue.
+# Sincronizza in entrambe le direzioni lo stato nativo della issue con il campo custom "Issue Status"
+# (la colonna della kanban del project).
 #
-#  Kanban/campo -> issue
-#    Backlog / Todo / In Progress / In Review -> riapre la issue se era chiusa
-#    To Release / Released                    -> chiude come completed
-#    Cancelled                                -> chiude come not planned
-#  Issue -> kanban/campo
-#    chiusa come completed               -> To Release (Released resta Released)
-#    chiusa come not planned / duplicate -> Cancelled
-#    riaperta o aperta senza stato aperto -> Todo
+#   Issue Status (campo)    <->  stato nativo della issue
+#   Backlog                 <->  Backlog
+#   Todo                    <->  Todo
+#   In Progress             <->  In progress
+#   In Review               <->  In review
+#   To Release / Released    ->  Done (chiusa come completed)
+#   To Release              <-   Done (se il campo era già To Release o Released resta com'è)
+#   Cancelled                ->  Not planned (chiusa come not planned)
+#   Cancelled               <-   Not planned / Duplicate
 #
+# Apertura e chiusura della issue sono gestite da GitHub stesso tramite lo stato nativo.
 # Le modifiche fatte con GITHUB_TOKEN non fanno ripartire il workflow, quindi non ci sono loop.
 name: Issue status sync
 
 on:
   issues:
-    types: [opened, reopened, closed, field_added, field_removed]
+    # status_changed è in preview: l'editor può segnalarlo come non valido, si può ignorare.
+    types: [opened, status_changed, field_added, field_removed]
 
 permissions:
   issues: write
@@ -36,68 +40,50 @@ jobs:
         with:
           script: |
             const FIELD = process.env.FIELD_NAME;
-            const OPEN_STATES = ['Backlog', 'Todo', 'In Progress', 'In Review'];
-            const DONE_STATES = ['To Release', 'Released'];
-            const CANCELLED = 'Cancelled';
+            const FIELD_TO_STATUS = {
+              'Backlog': 'Backlog', 'Todo': 'Todo', 'In Progress': 'In progress', 'In Review': 'In review',
+              'To Release': 'Done', 'Released': 'Done', 'Cancelled': 'Not planned',
+            };
+            const STATUS_TO_FIELD = {
+              'Backlog': 'Backlog', 'Todo': 'Todo', 'In progress': 'In Progress', 'In review': 'In Review',
+              'Done': 'To Release', 'Not planned': 'Cancelled', 'Duplicate': 'Cancelled',
+            };
+            const same = (a, b) => (a ?? '').trim().toLowerCase() === (b ?? '').trim().toLowerCase();
+            const lookup = (map, key) => { const k = Object.keys(map).find(k => same(k, key)); return k ? map[k] : null; };
+
             const { owner, repo } = context.repo;
-            const action = context.payload.action;
             const issue_number = context.payload.issue.number;
             const base = `/repos/${owner}/${repo}/issues/${issue_number}`;
 
             // Lo stato attuale va sempre riletto: i payload possono arrivare fuori ordine.
             const issue = (await github.rest.issues.get({ owner, repo, issue_number })).data;
+            const nativeStatus = issue.status?.name ?? null;
+            const { data: values } = await github.request(`GET ${base}/issue-field-values`);
+            const v = values.find(f => f.issue_field_name === FIELD);
+            const fieldId = v?.issue_field_id ?? context.payload.issue_field?.id ?? (Number(process.env.FIELD_ID) || undefined);
+            const field = v?.single_select_option?.name ?? null;
 
-            // I nomi delle opzioni si confrontano ignorando maiuscole (es. "In Progress" = "In progress").
-            const CANON = [...OPEN_STATES, ...DONE_STATES, CANCELLED];
-            const norm = n => n ? (CANON.find(c => c.toLowerCase() === n.trim().toLowerCase()) ?? n) : null;
-            async function readField() {
-              const { data } = await github.request(`GET ${base}/issue-field-values`);
-              const v = data.find(f => f.issue_field_name === FIELD);
-              return { fieldId: v?.issue_field_id, status: norm(v?.single_select_option?.name) };
-            }
-            let { fieldId, status } = await readField();
-            fieldId ??= context.payload.issue_field?.id ?? (Number(process.env.FIELD_ID) || undefined);
+            core.info(`Evento: ${context.payload.action} | stato nativo: ${nativeStatus} | ${FIELD}: ${field}`);
 
-            async function setStatus(name) {
-              if (status === name) return;
-              if (!fieldId) { core.setFailed(`Id del campo "${FIELD}" sconosciuto: impostalo una volta a mano sulla issue.`); return; }
+            if (['field_added', 'field_removed'].includes(context.payload.action)) {
+              // Campo -> stato nativo
+              if (!field) return;
+              const target = lookup(FIELD_TO_STATUS, field);
+              if (!target) return core.info(`Valore "${field}" non mappato`);
+              const ok = same(nativeStatus, target) || (target === 'Not planned' && same(nativeStatus, 'Duplicate'));
+              if (ok) return core.info('Già allineato');
+              await github.request(`PATCH ${base}`, { status: target });
+              core.info(`Stato nativo -> ${target}`);
+            } else {
+              // Stato nativo -> campo
+              if (!nativeStatus) return;
+              const target = lookup(STATUS_TO_FIELD, nativeStatus);
+              if (!target) return core.info(`Stato "${nativeStatus}" non mappato`);
+              const ok = same(field, target) || (target === 'To Release' && same(field, 'Released'));
+              if (ok) return core.info('Già allineato');
+              if (!fieldId) return core.setFailed(`Id del campo "${FIELD}" sconosciuto`);
               await github.request(`POST ${base}/issue-field-values`, {
-                issue_field_values: [{ field_id: fieldId, value: name }],
+                issue_field_values: [{ field_id: fieldId, value: target }],
               });
-              core.info(`Stato -> ${name}`);
-              status = name;
-            }
-            async function close(reason) {
-              if (issue.state === 'closed' && issue.state_reason === reason) return;
-              // Se è già chiusa con un altro motivo, aggiorna solo il motivo.
-              await github.rest.issues.update({ owner, repo, issue_number, state: 'closed', state_reason: reason });
-              core.info(`Issue chiusa come ${reason}`);
-            }
-            async function reopen() {
-              if (issue.state === 'open') return;
-              await github.rest.issues.update({ owner, repo, issue_number, state: 'open' });
-              core.info('Issue riaperta');
-            }
-
-            core.info(`Evento: ${action}, stato: ${status}, issue: ${issue.state}/${issue.state_reason}`);
-
-            switch (action) {
-              case 'field_added':
-              case 'field_removed': {
-                if (!status) return;
-                if (OPEN_STATES.includes(status)) await reopen();
-                else if (DONE_STATES.includes(status)) await close('completed');
-                else if (status === CANCELLED) await close('not_planned');
-                break;
-              }
-              case 'closed': {
-                if (issue.state_reason === 'completed') { if (!DONE_STATES.includes(status)) await setStatus('To Release'); }
-                else await setStatus(CANCELLED);
-                break;
-              }
-              case 'reopened':
-              case 'opened': {
-                if (!OPEN_STATES.includes(status)) await setStatus('Todo');
-                break;
-              }
+              core.info(`${FIELD} -> ${target}`);
             }
