@@ -47,10 +47,13 @@ jobs:
             const issue = (await github.rest.issues.get({ owner, repo, issue_number })).data;
             const labels = issue.labels.map(l => typeof l === 'string' ? l : l.name);
 
+            // I nomi delle opzioni si confrontano ignorando maiuscole (es. "In Progress" = "In progress").
+            const CANON = ['Todo', 'In progress', 'In review', 'Ready', 'Done'];
+            const norm = n => n ? (CANON.find(c => c.toLowerCase() === n.trim().toLowerCase()) ?? n) : null;
             async function readField() {
               const { data } = await github.request(`GET ${base}/issue-field-values`);
               const v = data.find(f => f.issue_field_name === FIELD);
-              return { fieldId: v?.issue_field_id, status: v?.single_select_option?.name ?? null };
+              return { fieldId: v?.issue_field_id, status: norm(v?.single_select_option?.name) };
             }
             let { fieldId, status } = await readField();
             if (!fieldId && context.payload.issue_field?.id) fieldId = context.payload.issue_field.id;
