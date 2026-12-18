@@ -35,8 +35,12 @@ env:
 jobs:
   sync:
     runs-on: ubuntu-latest
+    outputs:
+      previous-status: ${{ steps.sync-issue-status.outputs.previous-status }}
+      destination-status: ${{ steps.sync-issue-status.outputs.destination-status }}
     steps:
       - uses: actions/github-script@v7
+        id: sync-issue-status
         with:
           script: |
             const FIELD = process.env.FIELD_NAME;
@@ -73,6 +77,8 @@ jobs:
               const ok = same(nativeStatus, target) || (target === 'Not planned' && same(nativeStatus, 'Duplicate'));
               if (ok) return core.info('Già allineato');
               await github.request(`PATCH ${base}`, { status: target });
+              core.setOutput('previous-status', nativeStatus ?? '');
+              core.setOutput('destination-status', target);
               core.info(`Stato nativo -> ${target}`);
             } else {
               // Stato nativo -> campo
@@ -87,3 +93,14 @@ jobs:
               });
               core.info(`${FIELD} -> ${target}`);
             }
+
+  sync-release-status:
+    needs: sync
+    if: >-
+      needs.sync.outputs.previous-status == 'Done' || needs.sync.outputs.destination-status == 'Done'
+    uses: ./.github/workflows/sync-release-status.yml
+    with:
+      previous-status: ${{ needs.sync.outputs.previous-status }}
+      destination-status: ${{ needs.sync.outputs.destination-status }}
+    secrets:
+      PROJECT_READ_TOKEN: ${{ secrets.PROJECT_READ_TOKEN }}
