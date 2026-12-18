@@ -42,7 +42,7 @@ jobs:
           from urllib.request import Request, urlopen
 
           RELEASE_FIELD_ID = 51576292
-          RELEASE_OPTION = "In release"
+          RELEASE_OPTION = "To release"
           WORKING_STATUSES = {"backlog", "todo", "in progress", "in review"}
 
           def request(path, token, method="GET", body=None):
