@@ -1,4 +1,4 @@
-name: Sync release status for Project 1
+name: Sync release status
 
 on:
   issues:
@@ -11,21 +11,18 @@ on:
       destination-status:
         type: string
         required: true
-    secrets:
-      PROJECT_READ_TOKEN:
-        required: false
 
 permissions:
   issues: write
 
 concurrency:
-  group: project-1-release-status-${{ github.event.issue.number }}
+  group: release-status-${{ github.event.issue.number }}
   queue: max
 
 jobs:
   sync-release-status:
     if: >-
-      github.repository_owner == 'matteonardini' &&
+      github.repository == 'matteonardini/hello-world' &&
       (github.event.status.name == 'Done' || github.event.changes.status.from.name == 'Done' ||
        inputs.destination-status == 'Done' || inputs.previous-status == 'Done')
     runs-on: ubuntu-latest
@@ -33,7 +30,6 @@ jobs:
     steps:
       - name: Update the Release Status issue field
         env:
-          PROJECT_READ_TOKEN: ${{ secrets.PROJECT_READ_TOKEN }}
           ISSUE_TOKEN: ${{ github.token }}
           PREVIOUS_STATUS: ${{ inputs.previous-status || github.event.changes.status.from.name }}
           DESTINATION_STATUS: ${{ inputs.destination-status || github.event.status.name }}
@@ -45,28 +41,9 @@ jobs:
           from urllib.error import HTTPError
           from urllib.request import Request, urlopen
 
-          PROJECT_OWNER = "matteonardini"
-          PROJECT_NUMBER = 1
           RELEASE_FIELD_ID = 51576292
           RELEASE_OPTION = "To release"
           WORKING_STATUSES = {"backlog", "todo", "in progress", "in review"}
-
-          PROJECT_MEMBERSHIP_QUERY = """
-          query($owner: String!, $number: Int!, $issueId: ID!, $cursor: String) {
-            user(login: $owner) {
-              projectV2(number: $number) { id }
-            }
-            node(id: $issueId) {
-              ... on Issue {
-                status { name }
-                projectItems(first: 100, after: $cursor, includeArchived: false) {
-                  nodes { project { id } }
-                  pageInfo { hasNextPage endCursor }
-                }
-              }
-            }
-          }
-          """
 
           def request(path, token, method="GET", body=None):
               url = f"{os.environ['GITHUB_API_URL']}/{path}"
@@ -83,38 +60,6 @@ jobs:
               except HTTPError as error:
                   raise SystemExit(f"GitHub API {method} {path}: HTTP {error.code}") from error
 
-          def status_name(status):
-              return (status or {}).get("name", "").casefold()
-
-          def project_issue_status(issue_id, token):
-              variables = {
-                  "owner": PROJECT_OWNER,
-                  "number": PROJECT_NUMBER,
-                  "issueId": issue_id,
-                  "cursor": None,
-              }
-              while True:
-                  response = request("graphql", token, "POST", {
-                      "query": PROJECT_MEMBERSHIP_QUERY,
-                      "variables": variables,
-                  })
-                  if response.get("errors"):
-                      messages = "; ".join(error["message"] for error in response["errors"])
-                      raise SystemExit(f"Project lookup failed: {messages}")
-                  project = (response["data"]["user"] or {}).get("projectV2")
-                  issue = response["data"]["node"]
-                  if not project or not issue:
-                      raise SystemExit("PROJECT_READ_TOKEN must have read access to Project #1 and this issue.")
-
-                  items = issue["projectItems"]
-                  if items is None:
-                      return None
-                  if any(item["project"]["id"] == project["id"] for item in items["nodes"] or [] if item):
-                      return status_name(issue["status"])
-                  if not items["pageInfo"]["hasNextPage"]:
-                      return None
-                  variables["cursor"] = items["pageInfo"]["endCursor"]
-
           def main():
               event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
               previous = os.environ["PREVIOUS_STATUS"].casefold()
@@ -124,22 +69,18 @@ jobs:
               if not (set_for_release or clear_for_release):
                   return
 
-              project_token = os.environ.get("PROJECT_READ_TOKEN")
-              if not project_token:
-                  raise SystemExit("Set the PROJECT_READ_TOKEN Actions secret to read Project #1.")
-              current_status = project_issue_status(event["issue"]["node_id"], project_token)
-              if current_status is None:
-                  print("Issue is not an active item in Project #1.")
-                  return
+              repo = os.environ["GITHUB_REPOSITORY"]
+              issue_number = event["issue"]["number"]
+              issue_path = f"repos/{repo}/issues/{issue_number}"
+              token = os.environ["ISSUE_TOKEN"]
+              issue = request(issue_path, token)
+              current_status = (issue["status"] or {}).get("name", "").casefold()
               expected_statuses = {"done"} if set_for_release else WORKING_STATUSES
               if current_status not in expected_statuses:
                   print("Issue status has changed since this event.")
                   return
 
-              repo = os.environ["GITHUB_REPOSITORY"]
-              issue_number = event["issue"]["number"]
-              path = f"repos/{repo}/issues/{issue_number}/issue-field-values"
-              token = os.environ["ISSUE_TOKEN"]
+              path = f"{issue_path}/issue-field-values"
               fields = request(path, token)
               release_field = next((field for field in fields if field["issue_field_id"] == RELEASE_FIELD_ID), {})
               current_value = (release_field.get("single_select_option") or {}).get("name")

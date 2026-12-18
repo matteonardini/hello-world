@@ -102,5 +102,3 @@ jobs:
     with:
       previous-status: ${{ needs.sync.outputs.previous-status }}
       destination-status: ${{ needs.sync.outputs.destination-status }}
-    secrets:
-      PROJECT_READ_TOKEN: ${{ secrets.PROJECT_READ_TOKEN }}
